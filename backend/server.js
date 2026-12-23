@@ -13,20 +13,30 @@ const xlsx = require('xlsx');
 // Initialize Cloudinary SDK for 25 GB Free Cloud Photo & PDF Storage Vault
 let cloudinary = null;
 const DEFAULT_CLOUDINARY_URL = process.env.CLOUDINARY_URL || "cloudinary://394641678596358:Y4RIlu1R7DcCjCYwDz2HnBHpfss@iigoe3bx";
-if (DEFAULT_CLOUDINARY_URL || process.env.CLOUDINARY_CLOUD_NAME) {
+if (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET) {
   try {
     cloudinary = require('cloudinary').v2;
-    if (DEFAULT_CLOUDINARY_URL) {
-      cloudinary.config({ url: DEFAULT_CLOUDINARY_URL });
-    } else {
-      cloudinary.config({
-        cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-        api_key: process.env.CLOUDINARY_API_KEY,
-        api_secret: process.env.CLOUDINARY_API_SECRET,
-        secure: true
-      });
-    }
-    console.log("☁️ Successfully connected to Cloudinary 25 GB Free Media CDN Vault (iigoe3bx)!");
+    cloudinary.config({
+      cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+      api_key: process.env.CLOUDINARY_API_KEY,
+      api_secret: process.env.CLOUDINARY_API_SECRET,
+      secure: true
+    });
+    console.log(`☁️ Cloudinary CDN configured (${process.env.CLOUDINARY_CLOUD_NAME})!`);
+  } catch (e) {
+    console.error("Notice: Cloudinary SDK setup warning:", e.message);
+  }
+} else if (DEFAULT_CLOUDINARY_URL) {
+  try {
+    const parsedUrl = new URL(DEFAULT_CLOUDINARY_URL);
+    cloudinary = require('cloudinary').v2;
+    cloudinary.config({
+      cloud_name: parsedUrl.hostname,
+      api_key: decodeURIComponent(parsedUrl.username),
+      api_secret: decodeURIComponent(parsedUrl.password),
+      secure: true
+    });
+    console.log(`☁️ Cloudinary CDN configured (${parsedUrl.hostname})!`);
   } catch (e) {
     console.error("Notice: Cloudinary SDK setup warning:", e.message);
   }
@@ -441,8 +451,8 @@ app.use(cookieParser());
 let cloudInitPromise = null;
 function getCloudInitPromise() {
   if (!cloudInitPromise) {
+    // On-demand media restoration is used by /api/files and PDF export to avoid bulk downloads on boot
     cloudInitPromise = initCloudDatabase()
-      .then(() => restoreAllCloudMediaToDisk())
       .catch(e => console.error("Cloud boot notice:", e.message));
   }
   return cloudInitPromise;
@@ -1667,7 +1677,7 @@ app.get('/api/audits/:id/pdf', authMiddleware, adminOrDirector, async (req, res)
   }
   if (!audit) return res.status(404).json({ detail: "Audit not found" });
 
-  // Pre-fetch external cloud images (Cloudinary CDN) into memory buffers with timeout
+  // Pre-fetch cloud images (Cloudinary CDN) or restore missing local files on-demand from MongoDB
   const imageBuffers = {};
   for (const cat of (audit.categories || [])) {
     for (const item of (cat.items || [])) {
@@ -1675,14 +1685,27 @@ app.get('/api/audits/:id/pdf', authMiddleware, adminOrDirector, async (req, res)
         for (const evPath of item.evidence) {
           if ((evPath.startsWith("http://") || evPath.startsWith("https://")) && !evPath.toLowerCase().endsWith(".pdf")) {
             try {
-              const fetchRes = await fetch(evPath, { signal: AbortSignal.timeout(5000) });
+              const fetchRes = await fetch(evPath, { signal: AbortSignal.timeout(8000) });
               if (fetchRes.ok) {
                 const arrayBuffer = await fetchRes.arrayBuffer();
                 imageBuffers[evPath] = Buffer.from(arrayBuffer);
-                console.log(`📸 Pre-fetched cloud image for PDF embedding: ${evPath}`);
               }
             } catch (e) {
               console.error("Notice: Could not fetch cloud photo for PDF:", evPath, e.message);
+            }
+          } else if (evPath && !evPath.toLowerCase().endsWith(".pdf")) {
+            const localPath = path.join(DATA_DIR, evPath);
+            if (!fs.existsSync(localPath) && cloudMediaCollection) {
+              try {
+                const fname = path.basename(evPath);
+                const cloudMedia = await cloudMediaCollection.findOne({ _id: fname });
+                if (cloudMedia && cloudMedia.buffer) {
+                  const buf = cloudMedia.buffer.buffer || cloudMedia.buffer;
+                  fs.writeFileSync(localPath, Buffer.from(buf));
+                }
+              } catch (e) {
+                console.error("Notice: Could not restore MongoDB photo for PDF:", evPath, e.message);
+              }
             }
           }
         }
@@ -2056,9 +2079,9 @@ if (!isServerless && require.main === module) {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`OneUP Motors Bulletproof Server v5.0 running on http://0.0.0.0:${PORT}`);
     
-    // Connect to MongoDB Atlas Cloud Persistence & restore audits/photos immediately upon server boot
+    // Connect to cloud persistence without bulk-downloading all media files on every cold start
+    // (Individual photos are fetched from Cloudinary CDN or restored on-demand when viewed/exported)
     initCloudDatabase()
-      .then(() => restoreAllCloudMediaToDisk())
       .catch(e => console.error("Cloud boot notice:", e.message));
     
     // Automated Self-Ping Heartbeat Loop: Only run if explicitly enabled to prevent exhausting Render Free Tier 750-hr quota
