@@ -165,6 +165,7 @@ function ensureDefaultUsers() {
 }
 
 async function initCloudDatabase() {
+  let supabaseRestored = false;
   // 1. First priority: Restore latest state from Supabase Cloud
   if (supabaseClient) {
     try {
@@ -181,6 +182,7 @@ async function initCloudDatabase() {
         if (!db.audits) db.audits = [];
         if (!db.users) db.users = [];
         ensureDefaultUsers();
+        supabaseRestored = true;
       } else if (supaErr) {
         console.warn("Supabase initial state fetch notice:", supaErr.message);
       }
@@ -209,7 +211,8 @@ async function initCloudDatabase() {
     if (cloudRecord && cloudRecord.data) {
       console.log("☁️ Successfully synchronized permanent database state from MongoDB Cloud!");
       const cloudTemplateItems = (cloudRecord.data.template || []).reduce((acc, c) => acc + (c.items || []).length, 0);
-      db = { ...cloudRecord.data, ...db };
+      // Cloud data always wins if Supabase did not load (prevents stale repo db.json from overwriting live data)
+      db = supabaseRestored ? { ...cloudRecord.data, ...db } : { ...db, ...cloudRecord.data };
       if (!db.tasks) db.tasks = [];
       if (!db.template) db.template = [];
       if (!db.audits) db.audits = [];
@@ -221,7 +224,6 @@ async function initCloudDatabase() {
       
       ensureDefaultUsers();
       try { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf8'); } catch(e){}
-      await syncToCloudDatabase();
     } else {
       console.log("☁️ Cloud database archive empty. Initializing cloud record from current DB state...");
       ensureDefaultUsers();
@@ -427,9 +429,8 @@ function ensureTemplateLoaded() {
 }
 ensureTemplateLoaded();
 
-// Ensure and synchronize all standard seeded accounts and reset lockouts
+// Ensure standard seeded accounts exist in memory without overwriting cloud DB before initCloudDatabase() finishes
 ensureDefaultUsers();
-saveDB();
 
 const app = express();
 app.set('trust proxy', 1);
@@ -1999,6 +2000,7 @@ app.get(['/api/files/uploads/:filename', '/api/files/:filename'], async (req, re
           const bufferData = cloudMedia.buffer.buffer || cloudMedia.buffer;
           fs.writeFileSync(filePath, Buffer.from(bufferData));
           console.log(`☁️ On-demand cloud restore successful for file: ${filename}`);
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           return res.sendFile(filePath);
         }
       } catch (err) {
@@ -2007,6 +2009,7 @@ app.get(['/api/files/uploads/:filename', '/api/files/:filename'], async (req, re
     }
     return res.status(404).json({ detail: "File not found in archives" });
   }
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
   res.sendFile(filePath);
 });
 

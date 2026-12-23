@@ -26,12 +26,6 @@ export function AuthProvider({ children }) {
         setUser(false);
       })
       .finally(() => setLoading(false));
-
-    // Automated Browser Keep-Alive Heartbeat (Prevents cloud server inactivity sleep while tab is open)
-    const pingInterval = setInterval(() => {
-      api.get("/ping").catch(() => {});
-    }, 240000);
-    return () => clearInterval(pingInterval);
   }, []);
 
   const login = async (email, password) => {
